@@ -11,6 +11,9 @@ export async function resolveInvitationAccount(
     // The invitation, not that unrelated session, determines the new account.
     const { data, error } = await db.auth.admin.createUser({
       email: input.email, password: input.password, email_confirm: true,
+      // Lets the invite-only sign-up rule (enforce_signup_invite_code) allow
+      // server-created employee accounts. Only the service role can set app_metadata.
+      app_metadata: { account_source: 'employee_invitation' },
     });
     if (error || !data.user) {
       const code = error?.code;

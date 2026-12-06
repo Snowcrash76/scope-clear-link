@@ -28,6 +28,7 @@ test('new-password invitation ignores an unrelated or expired browser session', 
     assert.deepEqual(calls.get, []);
     assert.deepEqual(calls.create, [{
       email: 'invited@example.test', password: 'synthetic-test-password', email_confirm: true,
+      app_metadata: { account_source: 'employee_invitation' },
     }]);
   }
 });

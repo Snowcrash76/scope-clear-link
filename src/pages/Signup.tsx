@@ -50,19 +50,15 @@ export default function Signup() {
       }
 
       // Step 2: create the account
-      const { error } = await signUp(email, password, businessName, contactName);
+      const { error } = await signUp(email, password, businessName, contactName, inviteCode);
       if (error) {
         toast.error(error.message);
         setLoading(false);
         return;
       }
 
-      // Step 3: mark the code as used (fire-and-forget, non-blocking)
-      fetch('/api/consume-invite-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ codeId: validateData.codeId, email }),
-      }).catch(() => {});
+      // The database marks the invite code as used when the account is
+      // created, so there is no separate "consume" step.
 
       toast.success('Account created! Welcome aboard.');
       navigate('/dashboard');

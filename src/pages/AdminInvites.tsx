@@ -14,6 +14,23 @@ import { Copy, Plus, Loader2, Trash2, ArrowLeft } from 'lucide-react';
 
 const ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL;
 
+// Invite codes are only readable/writable by the server (the database gives
+// signed-in users no direct access), so all changes go through the
+// admin-only /api/admin/invites endpoints.
+async function adminInvitesApi(path: string, init: RequestInit = {}) {
+  const { data: { session } } = await supabase.auth.getSession();
+  const res = await fetch(`/api/admin/invites${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error || `Request failed (${res.status})`);
+  return body;
+}
+
 interface InviteCode {
   id: string;
   code: string;
@@ -41,11 +58,12 @@ export default function AdminInvites() {
   }, [authLoading, isAdmin, navigate]);
 
   const fetchCodes = async () => {
-    const { data, error } = await supabase
-      .from('invite_codes')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (!error) setCodes((data || []) as InviteCode[]);
+    try {
+      const data = await adminInvitesApi('');
+      setCodes((data || []) as InviteCode[]);
+    } catch {
+      toast.error('Failed to load invite codes');
+    }
     setLoading(false);
   };
 
@@ -54,8 +72,11 @@ export default function AdminInvites() {
   }, [isAdmin]);
 
   const generateCode = () => {
+    // Cryptographically random (Math.random is predictable). 32 symbols, so
+    // each byte maps evenly with % 32.
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    return Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    const bytes = crypto.getRandomValues(new Uint8Array(10));
+    return Array.from(bytes, b => chars[b % chars.length]).join('');
   };
 
   const handleGenerate = async () => {
@@ -65,8 +86,7 @@ export default function AdminInvites() {
         code: generateCode(),
         label: label.trim() || null,
       }));
-      const { error } = await supabase.from('invite_codes').insert(rows);
-      if (error) throw error;
+      await adminInvitesApi('', { method: 'POST', body: JSON.stringify({ codes: rows }) });
       toast.success(`${count} invite code${count > 1 ? 's' : ''} created`);
       setLabel('');
       setCount(1);
@@ -79,12 +99,12 @@ export default function AdminInvites() {
   };
 
   const handleDelete = async (id: string) => {
-    const { error } = await supabase.from('invite_codes').delete().eq('id', id);
-    if (error) {
-      toast.error('Failed to delete code');
-    } else {
+    try {
+      await adminInvitesApi(`/${encodeURIComponent(id)}`, { method: 'DELETE' });
       setCodes(prev => prev.filter(c => c.id !== id));
       toast.success('Code deleted');
+    } catch {
+      toast.error('Failed to delete code');
     }
   };
 

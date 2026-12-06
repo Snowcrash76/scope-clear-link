@@ -20,7 +20,7 @@ interface AuthContextType {
   session: Session | null;
   profile: Profile | null;
   loading: boolean;
-  signUp: (email: string, password: string, businessName: string, contactName: string) => Promise<{ error: Error | null }>;
+  signUp: (email: string, password: string, businessName: string, contactName: string, inviteCode: string) => Promise<{ error: Error | null }>;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
   signOut: () => Promise<void>;
 }
@@ -79,7 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => subscription.unsubscribe();
   }, []);
 
-  const signUp = async (email: string, password: string, businessName: string, contactName: string) => {
+  const signUp = async (email: string, password: string, businessName: string, contactName: string, inviteCode: string) => {
     const { error } = await supabase.auth.signUp({
       email,
       password,
@@ -88,6 +88,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         data: {
           business_name: businessName,
           contact_name: contactName,
+          // Checked and consumed by the database when the account is created
+          // (see migration 20261206000000_enforce_invite_codes.sql).
+          invite_code: inviteCode.trim().toUpperCase(),
         },
       },
     });

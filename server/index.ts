@@ -191,27 +191,7 @@ app.post('/api/validate-invite-code', async (req, res) => {
   if (error || !data) return res.json({ valid: false, error: 'Invalid invite code' });
   if (data.used_at) return res.json({ valid: false, error: 'This invite code has already been used' });
 
-  return res.json({ valid: true, codeId: data.id });
-});
-
-// Mark invite code as used after successful signup
-app.post('/api/consume-invite-code', async (req, res) => {
-  const { codeId, email } = req.body as { codeId?: string; email?: string };
-  if (!codeId) return res.status(400).json({ success: false });
-
-  const { createClient } = await import('@supabase/supabase-js');
-  const supabaseAdmin = createClient(
-    process.env.VITE_SUPABASE_URL || 'https://aswmcyldowvpugmfmykf.supabase.co',
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth: { persistSession: false } }
-  );
-
-  await supabaseAdmin
-    .from('invite_codes')
-    .update({ used_by_email: email || null, used_at: new Date().toISOString() })
-    .eq('id', codeId);
-
-  return res.json({ success: true });
+  return res.json({ valid: true });
 });
 
 // ─── Admin helpers ────────────────────────────────────────────────────────────
