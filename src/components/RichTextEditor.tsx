@@ -1,4 +1,5 @@
 import { useEditor, EditorContent } from '@tiptap/react';
+import { parseHtmlInert } from '@/lib/inertHtml';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Bold, Italic, List, ListOrdered } from 'lucide-react';
@@ -125,8 +126,7 @@ export function htmlToText(html: string): string {
   if (!html) return '';
   const isHtml = /<[a-z][\s\S]*>/i.test(html);
   if (!isHtml) return html;
-  const div = document.createElement('div');
-  div.innerHTML = html;
+  const div = parseHtmlInert(html);
   return div.textContent || div.innerText || '';
 }
 

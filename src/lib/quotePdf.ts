@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { parseHtmlInert } from '@/lib/inertHtml';
 import autoTable from 'jspdf-autotable';
 import { Quote, ScopeItem, ChangeRequest, QuoteLineItem } from '@/types/project';
 import { cleanVariationTitle, isVariationItem } from '@/lib/utils';
@@ -8,8 +9,7 @@ function stripHtml(html: string): string {
   if (!html) return '';
   const isHtml = /<[a-z][\s\S]*>/i.test(html);
   if (!isHtml) return html;
-  const div = document.createElement('div');
-  div.innerHTML = html;
+  const div = parseHtmlInert(html);
   const walker = document.createTreeWalker(div, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   const lines: string[] = [];
   let currentLine = '';

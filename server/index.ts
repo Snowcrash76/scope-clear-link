@@ -13,6 +13,14 @@ import { InvoiceDeliveryError } from './invoiceDelivery';
 import { ClientPageEmailError } from './clientPageEmail';
 
 export const app = express();
+// Client links carry a secret access token in the URL (?access=...). Stop
+// browsers sending full URLs (with that token) to other websites in the
+// Referer header, and stop MIME-type sniffing of responses.
+app.use((_req, res, next) => {
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 // Compressed scan images can exceed the default 100 KB JSON limit.
 app.use('/api/receipts', express.json({ limit: '8mb' }));
 app.use('/api/job-costs', express.json({ limit: '1mb' }));

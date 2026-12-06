@@ -4,6 +4,39 @@ import { publicWebOrigin } from '../shared/publicUrls';
 import { sendClientPageLink } from './clientPageEmail';
 import { deliverApprovedInvoice, sendInvoiceEmail } from './invoiceDelivery';
 
+// ─── HTML escaping for email bodies ──────────────────────────────────────────
+// Names, comments, titles and file names come from users (including clients
+// via their portal link). Every value placed in an email with `safeHtml` is
+// HTML-escaped unless it is itself a SafeHtml fragment built the same way, so
+// user text can never inject links, buttons or markup into our emails.
+class SafeHtml {
+  constructor(readonly value: string) {}
+  toString() { return this.value; }
+}
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function safeHtml(strings: TemplateStringsArray, ...values: unknown[]): SafeHtml {
+  let out = strings[0];
+  values.forEach((v, i) => { out += (v instanceof SafeHtml ? v.value : escapeHtml(v)) + strings[i + 1]; });
+  return new SafeHtml(out);
+}
+/** Rich-text HTML (from the editor) → readable plain text for emails. */
+function richTextToPlain(html: string): string {
+  return String(html ?? '')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)\b[^>]*>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '• ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\n{3,}/g, '\n\n').trim();
+}
+function joinHtml(parts: SafeHtml[]): SafeHtml {
+  return new SafeHtml(parts.map(p => p.value).join(''));
+}
+
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://aswmcyldowvpugmfmykf.supabase.co';
 
 function getSupabaseAdmin() {
@@ -89,10 +122,7 @@ export async function handleChangeNotification(
   authenticatedUserId?: string
 ) {
   const supabase = getSupabaseAdmin();
-  const {
-    projectId, changeRequestId, notificationType, recipientType,
-    changeTitle, changeDescription, costImpact, timeImpact,
-  } = body;
+  const { projectId, changeRequestId, notificationType, recipientType } = body;
 
   // Fetch project — authenticated callers must own it, unauthenticated callers just need it to exist
   const projectQuery = supabase.from('projects').select('*').eq('id', projectId);
@@ -103,13 +133,23 @@ export async function handleChangeNotification(
   if (projectError || !project) throw new Error('Project not found or access denied');
   await assertPlatformBusinessAccess(supabase, project.user_id);
 
-  // For unauthenticated (client) calls, verify the change request belongs to this project.
-  // This is the security gate — prevents spoofed notifications for unrelated projects.
-  if (!authenticatedUserId) {
-    const { data: cr, error: crError } = await supabase
-      .from('change_requests').select('id').eq('id', changeRequestId).eq('project_id', projectId).single();
-    if (crError || !cr) throw new Error('Change request not found');
+  // The change request must belong to this project. Its title, description and
+  // impact are read from the database rather than trusted from the request
+  // body, so a caller cannot put arbitrary text into an email.
+  const { data: cr, error: crError } = await supabase
+    .from('change_requests')
+    .select('id,title,description,cost_impact,time_impact,status')
+    .eq('id', changeRequestId).eq('project_id', projectId).single();
+  if (crError || !cr) throw new Error('Change request not found');
+  // Client-originated approved/declined emails must match the recorded status
+  // (same rule as quote notifications) so they cannot be spoofed.
+  if (!authenticatedUserId && (notificationType === 'approved' || notificationType === 'declined') && cr.status !== notificationType) {
+    throw new Error('Change request status does not match notificationType');
   }
+  const changeTitle: string = cr.title ?? '';
+  const changeDescription = richTextToPlain(cr.description ?? '');
+  const costImpact: number | undefined = cr.cost_impact == null ? undefined : Number(cr.cost_impact);
+  const timeImpact: string | undefined = cr.time_impact ?? undefined;
 
   const { data: profile } = await supabase
     .from('profiles').select('*').eq('user_id', project.user_id).single();
@@ -165,17 +205,17 @@ export async function handleChangeNotification(
       throw new Error('Invalid notification type');
   }
 
-  let impactHtml = '';
+  let impactHtml: SafeHtml | string = '';
   if (costImpact || timeImpact) {
-    impactHtml = `
+    impactHtml = safeHtml`
       <div style="background:#f8f9fa;padding:16px;border-radius:8px;margin:16px 0">
         <h4 style="margin:0 0 8px 0;color:#374151">Impact</h4>
-        ${costImpact ? `<p style="margin:4px 0;color:#6b7280">Cost: <strong>$${costImpact.toLocaleString('en-AU', { minimumFractionDigits: 2 })}</strong></p>` : ''}
-        ${timeImpact ? `<p style="margin:4px 0;color:#6b7280">Time: <strong>${timeImpact}</strong></p>` : ''}
+        ${costImpact ? safeHtml`<p style="margin:4px 0;color:#6b7280">Cost: <strong>$${costImpact.toLocaleString('en-AU', { minimumFractionDigits: 2 })}</strong></p>` : ''}
+        ${timeImpact ? safeHtml`<p style="margin:4px 0;color:#6b7280">Time: <strong>${timeImpact}</strong></p>` : ''}
       </div>`;
   }
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <h1 style="color:white;margin:0;font-size:24px">${heading}</h1>
@@ -185,7 +225,7 @@ export async function handleChangeNotification(
     <p style="margin-bottom:24px">${message}</p>
     <div style="background:#f8f9fa;padding:20px;border-radius:8px;border-left:4px solid #3b82f6;margin:24px 0">
       <h3 style="margin:0 0 8px 0;color:#1f2937">${changeTitle}</h3>
-      <p style="margin:0;color:#6b7280">${changeDescription}</p>
+      <p style="margin:0;color:#6b7280;white-space:pre-line">${changeDescription}</p>
     </div>
     ${impactHtml}
     <div style="text-align:center;margin-top:32px">
@@ -197,7 +237,7 @@ export async function handleChangeNotification(
       If you have questions, please contact the ${recipientType === 'client' ? 'trade' : 'client'} directly.
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   return sendViaResend(recipientEmail, subject, html);
 }
@@ -252,18 +292,18 @@ export async function handleSendQuoteToClient(
   const heading = isRevision ? 'Quote Updated — Approval Required' : 'Your Quote is Ready';
 
   const bodyText = isRevision
-    ? `<strong>${tradeName}</strong> has revised your quote for <strong>${projectName}</strong>. Please review the changes and let them know if you're happy to proceed.`
-    : `<strong>${tradeName}</strong> has prepared a quote for your job <strong>${projectName}</strong>. You can review the full scope of work, accept or decline, and leave a comment.`;
+    ? safeHtml`<strong>${tradeName}</strong> has revised your quote for <strong>${projectName}</strong>. Please review the changes and let them know if you're happy to proceed.`
+    : safeHtml`<strong>${tradeName}</strong> has prepared a quote for your job <strong>${projectName}</strong>. You can review the full scope of work, accept or decline, and leave a comment.`;
 
-  const ctaText = isRevision ? 'Review Updated Quote' : 'Review &amp; Accept Quote';
+  const ctaText = isRevision ? 'Review Updated Quote' : 'Review & Accept Quote';
 
-  const revisionBannerHtml = isRevision ? `
+  const revisionBannerHtml = isRevision ? safeHtml`
     <div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:14px 18px;margin:0 0 24px 0">
       <p style="margin:0;color:#92400e;font-size:14px;font-weight:600">Your approval is required</p>
       <p style="margin:4px 0 0 0;color:#92400e;font-size:13px">This quote has been updated since you last viewed it. Your previous response no longer applies.</p>
     </div>` : '';
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <h1 style="color:white;margin:0;font-size:24px">${heading}</h1>
@@ -287,7 +327,7 @@ export async function handleSendQuoteToClient(
       This email was sent on behalf of ${tradeName} regarding job: ${projectName}
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   await sendViaResend(project.client_email, subject, html);
   return { clientName: project.client_name };
@@ -340,12 +380,12 @@ export async function handleSendInvoiceToClient(
   const subject = `[${projectName}] Invoice ${invoiceNumber} from ${tradeName}`;
 
   const dueDateHtml = dueDate
-    ? `<p style="margin:4px 0;color:#6b7280;font-size:13px">Due: <strong>${new Date(dueDate).toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })}</strong></p>`
+    ? safeHtml`<p style="margin:4px 0;color:#6b7280;font-size:13px">Due: <strong>${new Date(dueDate).toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })}</strong></p>`
     : '';
 
   const typeLabel = invoice.type === 'deposit' ? 'Deposit Invoice' : invoice.type === 'staged' ? 'Progress Invoice' : 'Final Invoice';
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <h1 style="color:white;margin:0;font-size:24px">New Invoice</h1>
@@ -370,7 +410,7 @@ export async function handleSendInvoiceToClient(
       This invoice was sent on behalf of ${tradeName} regarding job: ${projectName}
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   const key = getResendKey();
   const delivery = await deliverApprovedInvoice({
@@ -429,31 +469,31 @@ export async function handleQuoteNotification(body: {
 
   let subject: string;
   let heading: string;
-  let message: string;
+  let message: SafeHtml;
   let statusColor: string;
   let statusIcon: string;
 
   if (notificationType === 'approved') {
     subject = `[${projectName}] ${clientName} has accepted your quote`;
     heading = 'Quote Accepted';
-    message = `<strong>${clientName}</strong> has accepted your quote for job <strong>${projectName}</strong>. You can now proceed with planning the work.`;
+    message = safeHtml`<strong>${clientName}</strong> has accepted your quote for job <strong>${projectName}</strong>. You can now proceed with planning the work.`;
     statusColor = '#16a34a';
-    statusIcon = '&#10003;';
+    statusIcon = '✓';
   } else {
     subject = `[${projectName}] ${clientName} has declined your quote`;
     heading = 'Quote Declined';
-    message = `<strong>${clientName}</strong> has declined your quote for job <strong>${projectName}</strong>.`;
+    message = safeHtml`<strong>${clientName}</strong> has declined your quote for job <strong>${projectName}</strong>.`;
     statusColor = '#dc2626';
-    statusIcon = '&#10005;';
+    statusIcon = '✕';
   }
 
-  const commentHtml = clientComment ? `
+  const commentHtml = clientComment ? safeHtml`
     <div style="background:#f8f9fa;padding:16px;border-radius:8px;margin:16px 0;border-left:4px solid #6b7280">
       <h4 style="margin:0 0 8px 0;color:#374151">Client's comment</h4>
       <p style="margin:0;color:#6b7280">${clientComment}</p>
     </div>` : '';
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <div style="display:inline-block;width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,0.2);line-height:48px;font-size:24px;color:white;margin-bottom:12px">${statusIcon}</div>
@@ -477,7 +517,7 @@ export async function handleQuoteNotification(body: {
       Client: ${clientName}
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   return sendViaResend(recipientEmail, subject, html);
 }
@@ -531,7 +571,7 @@ export async function handleSendScopeChangeNotification(
 
   const subject = `[${projectName}] Scope of Works updated`;
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <h1 style="color:white;margin:0;font-size:24px">Scope of Works Updated</h1>
@@ -551,7 +591,7 @@ export async function handleSendScopeChangeNotification(
       This email was sent regarding job: ${projectName}
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   return sendViaResend(project.client_email, subject, html);
 }
@@ -646,13 +686,12 @@ export async function handleDocumentUploadNotification(
   const clientName = project.client_name || 'there';
   const count = documentNames.length;
 
-  const docsListHtml = documentNames
-    .map(n => `<li style="margin:4px 0;color:#374151">${n}</li>`)
-    .join('');
+  const docsListHtml = joinHtml(documentNames
+    .map(n => safeHtml`<li style="margin:4px 0;color:#374151">${n}</li>`));
 
   const subject = `[${project.name}] ${count === 1 ? 'A new document has' : `${count} new documents have`} been shared with you`;
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <h1 style="color:white;margin:0;font-size:24px">New Document${count > 1 ? 's' : ''} Shared</h1>
@@ -673,7 +712,7 @@ export async function handleDocumentUploadNotification(
       If you have questions, please contact your trade directly.
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   return sendViaResend(project.client_email, subject, html);
 }
@@ -709,13 +748,12 @@ export async function handleClientDocumentUploadNotification(
   const clientName = project.client_name || 'Your client';
   const count = documentNames.length;
 
-  const docsListHtml = documentNames
-    .map(n => `<li style="margin:4px 0;color:#374151">${n}</li>`)
-    .join('');
+  const docsListHtml = joinHtml(documentNames
+    .map(n => safeHtml`<li style="margin:4px 0;color:#374151">${n}</li>`));
 
   const subject = `[${project.name}] ${clientName} uploaded ${count === 1 ? 'a document' : `${count} documents`}`;
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  const html = safeHtml`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;line-height:1.6;color:#374151;max-width:600px;margin:0 auto;padding:20px">
   <div style="background:linear-gradient(135deg,#3b82f6 0%,#1d4ed8 100%);padding:32px;border-radius:12px 12px 0 0;text-align:center">
     <h1 style="color:white;margin:0;font-size:24px">Client Uploaded Document${count > 1 ? 's' : ''}</h1>
@@ -735,7 +773,7 @@ export async function handleClientDocumentUploadNotification(
       This email was sent regarding job: ${project.name}
     </p>
   </div>
-</body></html>`;
+</body></html>`.value;
 
   return sendViaResend(tradeEmail, subject, html);
 }
